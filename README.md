@@ -4,7 +4,7 @@ Automation and accessory handling for the Fuck Yeah machine.
 ## To use
 Note: On a fresh Raspberry Pi, you may need to run `apt install swig lgpio python3-gpiozero` before running this program.
 
-On a Raspberry Pi with a screen and input device, run ./launcher.sh to bring up the program selector and configurer. Make sure you have the equipment and connections installed for the program of your choice.
+On a Raspberry Pi with a screen and input device, run ./launcher.sh to bring up the Kivy program selector and configurer. The script creates a virtual environment on first run and installs dependencies, including Kivy. Make sure you have the equipment and connections installed for the program of your choice.
 
 It can also be run from the command line as ./cli.sh (or ./cli_launcher.py if you are already in the venv). The CLI runner can take a YAML file as config settings, or generate a config file using the program defaults.
 

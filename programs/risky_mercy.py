@@ -54,12 +54,13 @@ class RiskyMercy(Program):
         "mercy_pattern": StringParameter(name="Mercy mode pattern", default_value="Mercy"),
         "penalty_pattern": StringParameter(name="Penalty mode pattern", default_value="Penalty"),
         "punish_pattern": StringParameter(name="Punishment mode pattern", default_value="Penalty"),
-        "base_punishment_risk": IntegerParameter(name="Base punishment risk (%)", min_value=0, max_value=100, default_value=20),
-        "mercy_cooldown": IntegerParameter(name="Mercy cooldown (seconds)", min_value=1, max_value=3600, default_value=480),
-        "mercy_gradual_cooldown": BooleanParameter(name="Mercy gradual cooldown", default_value=True),
+        "base_punishment_risk": IntegerParameter(name="Base punishment risk (%)", min_value=0, max_value=100, default_value=50),
+        "mercy_cooldown": IntegerParameter(name="Mercy cooldown (seconds)", min_value=1, max_value=3600, default_value=240),
+        "mercy_gradual_cooldown": BooleanParameter(name="Mercy gradual cooldown", default_value=False),
+        "reset_mercy_cooldown_on_punish": BooleanParameter(name="Reset mercy cooldown on punish", default_value=True),
         "first_mercy": EnumParameter(name="First mercy", values=["Free", "Base", "Delayed"], default_value="Free"),
         "mercy_duration": RangeParameter(name="Mercy duration (seconds)", min_value=15, max_value=3600, default_value=(15, 60)),
-        "mercy_penalty_multiplier": IntegerParameter(name="Mercy penalty multiplier", min_value=1, max_value=10, default_value=1),
+        "mercy_penalty_multiplier": IntegerParameter(name="Mercy penalty multiplier", min_value=0, max_value=10, default_value=0),
         "punishment_duration": IntegerParameter(name="Punishment duration (seconds)", min_value=15, max_value=3600, default_value=120),
         "pulsed_tens_channel": EnumParameter(name="Pulsed tens channel", values=["A", "B", "Both", "None"], default_value="A"),
         "aux_tens_channel": EnumParameter(name="Aux-driven tens channel", values=["A", "B", "Both", "None"], default_value="Both"),
@@ -291,6 +292,8 @@ class RiskyMercy(Program):
                         risk = random.uniform(1, 100)
                         if risk <= punishment_risk:
                             logger.info(f"Rolled {risk}, Punishing.")
+                            if self.get_parameter("reset_mercy_cooldown_on_punish"):
+                                last_mercy_time = time()
                             fy_mercy_punish.punish(self.get_parameter("punishment_duration"))
                         else:
                             last_mercy_time = time()

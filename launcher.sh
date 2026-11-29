@@ -9,6 +9,9 @@ VENV="$SCRIPT_DIR/.venv"
 if [[ ! -x "$VENV/bin/python" ]]; then
   echo "Creating virtual environment at $VENV"
   python3 -m venv "$VENV"
+fi
+
+if ! "$VENV/bin/python" -c "import kivy" >/dev/null 2>&1; then
   echo "Installing dependencies from requirements.txt"
   "$VENV/bin/pip" install -r "$SCRIPT_DIR/requirements.txt"
 fi

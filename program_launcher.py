@@ -5,16 +5,41 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import os
 import sys
 import threading
-import tkinter as tk
-import tkinter.font as tkfont
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox, ttk
 from typing import Any
 
+os.environ.setdefault("KIVY_NO_ARGS", "1")
+
+from kivy.config import Config
+
+Config.set("graphics", "width", "800")
+Config.set("graphics", "height", "480")
+Config.set("graphics", "minimum_width", "420")
+Config.set("graphics", "minimum_height", "480")
+Config.set("graphics", "resizable", "1")
+Config.set("input", "mouse", "mouse,multitouch_on_demand")
+Config.set("kivy", "exit_on_escape", "1")
+Config.set("kivy", "log_level", "warning")
+
 from loguru import logger
+from kivy.logger import LOG_LEVELS, Logger
+
+Logger.setLevel(LOG_LEVELS["warning"])
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+
+# Nested parameter rows schedule many layout passes. Let the first frame finish them.
+Clock.max_iteration = 250
+from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+from kivy.uix.switch import Switch
+from kivy.uix.textinput import TextInput
 
 ROOT = Path(__file__).resolve().parent
 PROGRAMS_DIR = ROOT / "programs"
@@ -23,8 +48,18 @@ LOGS_DIR = ROOT / "logs"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from io_test_panel import IOTestPanel  # noqa: E402
-from program_elements.program import (  # noqa: E402
+from lib.ui.gui_widgets import (
+    CONTROL_HEIGHT,
+    TOUCH_FONT,
+    IntStepper,
+    TouchButton,
+    TouchSpinner,
+    make_scroll,
+    show_message,
+    wrapping_label,
+)
+from lib.ui.io_test_panel import IOTestPanel
+from program_elements.program import (
     BooleanParameter,
     EnumParameter,
     IntegerParameter,
@@ -68,21 +103,12 @@ def discover_programs(programs_dir: Path) -> dict[str, type[Program]]:
     return discovered
 
 
-TOUCH_FONT_SIZE = 18
-TOUCH_ROW_PADY = 10
-TOUCH_COMBO_WIDTH = 24
+class ProgramLauncher(BoxLayout):
+    """Kivy UI to select a :class:`Program`, edit its PARAMETERS, and run it in a background thread."""
 
-
-class ProgramLauncher(tk.Tk):
-    """Tkinter UI to select a :class:`Program`, edit its PARAMETERS, and run it in a background thread."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.title("FYBot Program Launcher")
-        self.attributes("-zoomed", True)
-        self.minsize(420, 480)
-        self.bind("<Escape>", lambda _event: self.destroy())
-
+    def __init__(self, **kwargs) -> None:
+        kwargs.setdefault("orientation", "vertical")
+        super().__init__(**kwargs)
         self.program_classes = discover_programs(PROGRAMS_DIR)
         self.program_instance: Program | None = None
         self.running_program: Program | None = None
@@ -90,178 +116,145 @@ class ProgramLauncher(tk.Tk):
         self.run_thread: threading.Thread | None = None
         self._run_mode: str | None = None  # "run" | "io_test"
         self._log_sink_id: int | None = None
-        self._touch_font = self._resolve_touch_font()
+        self._loaded_name: str | None = None
+        self._suppress_program_event = False
+        self._shutting_down = False
         self.io_panel: IOTestPanel | None = None
 
-        self._setup_touch_styles()
         self._build_selector()
         self._build_parameters_area()
         self._build_actions()
-        self.protocol("WM_DELETE_WINDOW", self._on_window_close)
 
+        self._suppress_program_event = True
         if self.program_classes:
             first = next(iter(self.program_classes))
-            self.program_var.set(first)
+            self.program_spinner.text = first
+        self._suppress_program_event = False
+
+        if self.program_classes:
             self.load_program()
         else:
-            self.status_var.set(f"No programs found in {PROGRAMS_DIR}")
+            self.status_label.text = f"No programs found in {PROGRAMS_DIR}"
 
-    def _resolve_touch_font(self) -> tuple[str, int]:
-        for family in ("DejaVu Sans", "Liberation Sans", "Sans"):
-            if family in tkfont.families(self):
-                return (family, TOUCH_FONT_SIZE)
-        default = tkfont.nametofont("TkDefaultFont")
-        return (default.cget("family"), TOUCH_FONT_SIZE)
-
-    def _setup_touch_styles(self) -> None:
-        style = ttk.Style(self)
-        font = self._touch_font
-        padding = (10, 14)
-        style.configure("Touch.TLabel", font=font, padding=(0, 6))
-        style.configure("Touch.TButton", font=font, padding=padding)
-        style.configure("Touch.TCombobox", font=font, padding=(10, 12))
-        style.configure("Touch.TSpinbox", font=font, padding=(8, 10))
-        style.configure("Touch.TCheckbutton", font=font, padding=8)
-        style.configure("Touch.TEntry", font=font, padding=(8, 10))
-
-    def _create_combobox(self, parent: tk.Misc, **kwargs: Any) -> ttk.Combobox:
-        widget = ttk.Combobox(parent, style="Touch.TCombobox", **kwargs)
-        self._bind_touch_combobox(widget)
-        return widget
-
-    def _bind_touch_combobox(self, combobox: ttk.Combobox) -> None:
-        def enlarge_popdown(_event: tk.Event | None = None) -> None:
-            self.after(1, lambda: self._enlarge_combobox_popdown(combobox))
-
-        combobox.bind("<Button-1>", enlarge_popdown, add="+")
-        combobox.bind("<Down>", enlarge_popdown, add="+")
-        combobox.bind("<space>", enlarge_popdown, add="+")
-
-    def _enlarge_combobox_popdown(self, combobox: ttk.Combobox) -> None:
-        try:
-            popdown = combobox.tk.call("ttk::combobox::PopdownWindow", combobox)
-            listbox = f"{popdown}.f.l"
-            values = combobox.cget("values")
-            row_count = max(4, min(len(values), 10))
-            combobox.tk.call(
-                listbox,
-                "configure",
-                "-font",
-                self._touch_font,
-                "-height",
-                row_count,
-            )
-        except tk.TclError:
-            pass
+        self.program_spinner.bind(text=self._on_program_text)
 
     def _build_selector(self) -> None:
-        frame = ttk.Frame(self, padding=10)
-        frame.pack(fill="x")
+        frame = BoxLayout(
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(72),
+            padding=dp(8),
+            spacing=dp(8),
+        )
+        program_label = Label(
+            text="Program",
+            font_size=TOUCH_FONT,
+            halign="left",
+            valign="middle",
+            size_hint_x=None,
+            width=dp(110),
+        )
+        program_label.bind(size=lambda inst, size: setattr(inst, "text_size", size))
+        frame.add_widget(program_label)
 
-        ttk.Label(frame, text="Program", style="Touch.TLabel").pack(side="left")
-        self.program_var = tk.StringVar()
-        self.program_menu = self._create_combobox(
-            frame,
-            textvariable=self.program_var,
+        self.program_spinner = TouchSpinner(
+            text="",
             values=sorted(self.program_classes),
-            state="readonly",
-            width=TOUCH_COMBO_WIDTH,
         )
-        self.program_menu.pack(side="left", padx=(8, 8))
-        self.program_menu.bind("<<ComboboxSelected>>", lambda _event: self.load_program())
+        frame.add_widget(self.program_spinner)
 
-        self.reload_button = ttk.Button(
-            frame, text="Reload", command=self.reload_programs, style="Touch.TButton"
+        self.reload_button = TouchButton(
+            text="Reload",
+            size_hint_x=None,
+            width=dp(130),
+            on_release=lambda *_args: self.reload_programs(),
         )
-        self.reload_button.pack(side="left")
+        frame.add_widget(self.reload_button)
+        self.add_widget(frame)
 
     def _build_parameters_area(self) -> None:
-        self.content_outer = ttk.Frame(self, padding=(10, 0, 10, 10))
-        self.content_outer.pack(fill="both", expand=True)
-
-        self.params_section = ttk.Frame(self.content_outer)
-        self.params_section.pack(fill="both", expand=True)
-
-        ttk.Label(self.params_section, text="Parameters", style="Touch.TLabel").pack(
-            anchor="w"
+        self.content = BoxLayout(
+            orientation="vertical",
+            padding=(dp(10), 0, dp(10), dp(10)),
+            spacing=dp(4),
         )
 
-        container = ttk.Frame(self.params_section)
-        container.pack(fill="both", expand=True, pady=(4, 0))
-
-        self.canvas = tk.Canvas(container, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(container, orient="vertical", command=self.canvas.yview)
-        self.param_frame = ttk.Frame(self.canvas)
-
-        self.param_frame.bind(
-            "<Configure>",
-            lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
+        self.param_box = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=dp(8),
+            padding=(0, dp(4)),
         )
-        self.canvas.create_window((0, 0), window=self.param_frame, anchor="nw")
-        self.canvas.configure(yscrollcommand=scrollbar.set)
+        self.param_box.bind(minimum_height=self.param_box.setter("height"))
+        self._param_scroll = make_scroll(self.param_box)
 
-        self.canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+        self.params_section = BoxLayout(orientation="vertical", spacing=dp(4))
+        self.params_section.add_widget(wrapping_label("Parameters", height=dp(36)))
+        self.params_section.add_widget(self._param_scroll)
 
-        def _scroll_canvas(event: tk.Event) -> None:
-            if event.num == 5 or event.delta < 0:
-                self.canvas.yview_scroll(1, "units")
-            elif event.num == 4 or event.delta > 0:
-                self.canvas.yview_scroll(-1, "units")
+        self.io_section = BoxLayout(orientation="vertical", spacing=dp(4))
+        self.io_section.add_widget(wrapping_label("IO Test", height=dp(36)))
+        self.io_panel = IOTestPanel()
+        self.io_section.add_widget(self.io_panel)
 
-        self.canvas.bind("<MouseWheel>", _scroll_canvas)
-        self.canvas.bind("<Button-4>", _scroll_canvas)
-        self.canvas.bind("<Button-5>", _scroll_canvas)
-
-        self.io_section = ttk.Frame(self.content_outer)
-        ttk.Label(self.io_section, text="IO Test", style="Touch.TLabel").pack(anchor="w")
-        self.io_panel = IOTestPanel(
-            self.io_section,
-            label_style="Touch.TLabel",
-            button_style="Touch.TButton",
-            checkbutton_style="Touch.TCheckbutton",
-            spinbox_style="Touch.TSpinbox",
-            row_pady=TOUCH_ROW_PADY,
-        )
-        self.io_panel.pack(fill="both", expand=True, pady=(4, 0))
+        self.content.add_widget(self.params_section)
+        self.add_widget(self.content)
 
     def _build_actions(self) -> None:
-        frame = ttk.Frame(self, padding=10)
-        frame.pack(fill="x")
-
-        self.run_button = ttk.Button(
-            frame, text="Run", command=self.run_program, style="Touch.TButton"
+        frame = BoxLayout(
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(72),
+            padding=dp(8),
+            spacing=dp(8),
         )
-        self.run_button.pack(side="left")
-
-        self.io_test_button = ttk.Button(
-            frame, text="IO Test", command=self.run_io_test, style="Touch.TButton"
+        self.run_button = TouchButton(text="Run", on_release=lambda *_args: self.run_program())
+        self.io_test_button = TouchButton(
+            text="IO Test", on_release=lambda *_args: self.run_io_test()
         )
-        self.io_test_button.pack(side="left", padx=(8, 0))
-
-        self.stop_button = ttk.Button(
-            frame,
+        self.stop_button = TouchButton(
             text="Stop",
-            command=self.stop_program,
-            state="disabled",
-            style="Touch.TButton",
+            disabled=True,
+            on_release=lambda *_args: self.stop_program(),
         )
-        self.stop_button.pack(side="left", padx=(8, 0))
+        self.status_label = Label(
+            text="Ready",
+            font_size=TOUCH_FONT,
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+        )
+        self.status_label.bind(size=lambda inst, size: setattr(inst, "text_size", size))
+        frame.add_widget(self.run_button)
+        frame.add_widget(self.io_test_button)
+        frame.add_widget(self.stop_button)
+        frame.add_widget(self.status_label)
+        self.add_widget(frame)
 
-        self.status_var = tk.StringVar(value="Ready")
-        ttk.Label(frame, textvariable=self.status_var, style="Touch.TLabel").pack(
-            side="left", padx=(12, 0)
-        )
+    def _on_program_text(self, _spinner, text: str) -> None:
+        if self._suppress_program_event or not text:
+            return
+        self.load_program()
+
+    def _set_spinner_text(self, text: str) -> None:
+        self._suppress_program_event = True
+        try:
+            self.program_spinner.text = text
+        finally:
+            self._suppress_program_event = False
 
     def _show_params_view(self) -> None:
-        self.io_section.pack_forget()
         if self.io_panel is not None:
             self.io_panel.detach()
-        self.params_section.pack(fill="both", expand=True)
+        if self.params_section.parent is not self.content:
+            self.content.clear_widgets()
+            self.content.add_widget(self.params_section)
 
     def _show_io_test_view(self, program: Program) -> None:
-        self.params_section.pack_forget()
-        self.io_section.pack(fill="both", expand=True)
+        if self.io_section.parent is not self.content:
+            self.content.clear_widgets()
+            self.content.add_widget(self.io_section)
         if self.io_panel is not None:
             self.io_panel.attach(program)
 
@@ -269,41 +262,52 @@ class ProgramLauncher(tk.Tk):
         return self.run_thread is not None and self.run_thread.is_alive()
 
     def _set_program_selection_locked(self, locked: bool) -> None:
-        self.program_menu.configure(state="disabled" if locked else "readonly")
-        self.reload_button.configure(state="disabled" if locked else "normal")
+        self.program_spinner.disabled = locked
+        self.reload_button.disabled = locked
 
     def reload_programs(self) -> None:
         if self._program_is_running():
-            messagebox.showwarning(
+            show_message(
                 "Program Running", "Stop the program before reloading programs."
             )
             return
         self.program_classes = discover_programs(PROGRAMS_DIR)
         names = sorted(self.program_classes)
-        self.program_menu.configure(values=names)
+        current = self.program_spinner.text
+        self._suppress_program_event = True
+        try:
+            self.program_spinner.values = names
+            if names:
+                if current not in names:
+                    self.program_spinner.text = names[0]
+            else:
+                self.program_spinner.text = ""
+        finally:
+            self._suppress_program_event = False
         if names:
-            if self.program_var.get() not in names:
-                self.program_var.set(names[0])
             self.load_program()
-            self.status_var.set("Programs reloaded")
+            self.status_label.text = "Programs reloaded"
         else:
-            self.program_var.set("")
             self.clear_parameters()
-            self.status_var.set(f"No programs found in {PROGRAMS_DIR}")
+            self.status_label.text = f"No programs found in {PROGRAMS_DIR}"
 
     def clear_parameters(self) -> None:
-        for child in self.param_frame.winfo_children():
-            child.destroy()
+        self.param_box.clear_widgets()
         self.param_widgets.clear()
         self.program_instance = None
+        self._loaded_name = None
 
     def load_program(self) -> None:
+        if self._suppress_program_event:
+            return
         if self._program_is_running():
-            messagebox.showwarning(
+            show_message(
                 "Program Running", "Stop the program before switching programs."
             )
+            if self._loaded_name:
+                self._set_spinner_text(self._loaded_name)
             return
-        name = self.program_var.get()
+        name = self.program_spinner.text
         program_class = self.program_classes.get(name)
         if program_class is None:
             self.clear_parameters()
@@ -314,103 +318,122 @@ class ProgramLauncher(tk.Tk):
         try:
             self.program_instance = program_class()
         except Exception as exc:
-            messagebox.showerror("Load Error", f"Could not instantiate {name}:\n{exc}")
-            self.status_var.set("Load failed")
+            show_message("Load Error", f"Could not instantiate {name}:\n{exc}")
+            self.status_label.text = "Load failed"
             return
 
+        self._loaded_name = name
+        self._param_scroll.scroll_y = 1
         parameters = self.program_instance.PARAMETERS
         if not parameters:
-            ttk.Label(
-                self.param_frame,
-                text="No configurable parameters.",
-                style="Touch.TLabel",
-            ).grid(row=0, column=0, sticky="w", pady=TOUCH_ROW_PADY)
+            self.param_box.add_widget(wrapping_label("No configurable parameters."))
         else:
-            for row, (key, param) in enumerate(parameters.items()):
-                self._add_parameter_row(row, key, param)
+            for key, param in parameters.items():
+                self._add_parameter_row(key, param)
 
-        self.status_var.set(f"Loaded {name}")
+        self.status_label.text = f"Loaded {name}"
 
-    def _add_parameter_row(self, row: int, key: str, param: Any) -> None:
-        label = ttk.Label(
-            self.param_frame, text=getattr(param, "name", key), style="Touch.TLabel"
+    def _add_block(self, title: str, control) -> None:
+        block = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=dp(4),
+            padding=(0, dp(4)),
         )
-        label.grid(row=row, column=0, sticky="w", padx=(0, 8), pady=TOUCH_ROW_PADY)
+        label = wrapping_label(title)
+        control.size_hint_y = None
+        if control.height < CONTROL_HEIGHT:
+            control.height = CONTROL_HEIGHT
+        block.add_widget(label)
+        block.add_widget(control)
+
+        def _sync(*_args) -> None:
+            block.height = label.height + control.height + dp(12)
+
+        label.bind(height=_sync)
+        control.bind(height=_sync)
+        _sync()
+        self.param_box.add_widget(block)
+
+    def _add_parameter_row(self, key: str, param: Any) -> None:
+        title = getattr(param, "name", key)
 
         if isinstance(param, IntegerParameter):
-            var = tk.IntVar(value=param.get_value())
-            widget = ttk.Spinbox(
-                self.param_frame,
-                from_=param.min_value,
-                to=param.max_value,
-                textvariable=var,
-                width=12,
-                style="Touch.TSpinbox",
+            stepper = IntStepper(
+                value=param.get_value(),
+                min_value=param.min_value,
+                max_value=param.max_value,
             )
-            widget.grid(row=row, column=1, sticky="w", pady=TOUCH_ROW_PADY)
-            self.param_widgets[key] = {"type": "int", "var": var}
+            self._add_block(title, stepper)
+            self.param_widgets[key] = {"type": "int", "stepper": stepper}
 
         elif isinstance(param, BooleanParameter):
-            var = tk.BooleanVar(value=param.get_value())
-            widget = ttk.Checkbutton(
-                self.param_frame, variable=var, style="Touch.TCheckbutton"
+            switch = Switch(
+                active=bool(param.get_value()),
+                size_hint=(None, None),
+                size=(dp(100), CONTROL_HEIGHT),
+                pos_hint={"center_y": 0.5},
             )
-            widget.grid(row=row, column=1, sticky="w", pady=TOUCH_ROW_PADY)
-            self.param_widgets[key] = {"type": "bool", "var": var}
+            holder = BoxLayout(size_hint_y=None, height=CONTROL_HEIGHT)
+            holder.add_widget(switch)
+            self._add_block(title, holder)
+            self.param_widgets[key] = {"type": "bool", "switch": switch}
 
         elif isinstance(param, EnumParameter):
-            var = tk.StringVar(value=param.get_value())
-            values = sorted(param.values)
-            widget = self._create_combobox(
-                self.param_frame,
-                textvariable=var,
-                values=values,
-                state="readonly",
-                width=TOUCH_COMBO_WIDTH,
+            spinner = TouchSpinner(
+                text=param.get_value(),
+                values=sorted(param.values),
+                size_hint_y=None,
+                height=CONTROL_HEIGHT,
             )
-            widget.grid(row=row, column=1, sticky="w", pady=TOUCH_ROW_PADY)
-            self.param_widgets[key] = {"type": "enum", "var": var}
-        
+            self._add_block(title, spinner)
+            self.param_widgets[key] = {"type": "enum", "spinner": spinner}
+
         elif isinstance(param, StringParameter):
-            var = tk.StringVar(value=param.get_value())
-            widget = ttk.Entry(
-                self.param_frame,
-                textvariable=var,
-                width=TOUCH_COMBO_WIDTH,
-                style="Touch.TEntry",
+            field = TextInput(
+                text=param.get_value(),
+                font_size=TOUCH_FONT,
+                multiline=False,
+                size_hint_y=None,
+                height=CONTROL_HEIGHT,
+                padding=[dp(8), dp(12), dp(8), dp(12)],
+                write_tab=False,
             )
-            widget.grid(row=row, column=1, sticky="w", pady=TOUCH_ROW_PADY)
-            self.param_widgets[key] = {"type": "string", "var": var}
+            self._add_block(title, field)
+            self.param_widgets[key] = {"type": "string", "field": field}
 
         elif isinstance(param, RangeParameter):
             low, high = param.get_value()
-            low_var = tk.IntVar(value=low)
-            high_var = tk.IntVar(value=high)
-            range_frame = ttk.Frame(self.param_frame)
-            ttk.Spinbox(
-                range_frame,
-                from_=param.min_value,
-                to=param.max_value,
-                textvariable=low_var,
-                width=6,
-                style="Touch.TSpinbox",
-            ).pack(side="left")
-            ttk.Label(range_frame, text="to", style="Touch.TLabel").pack(
-                side="left", padx=4
+            low_stepper = IntStepper(
+                value=low,
+                min_value=param.min_value,
+                max_value=param.max_value,
             )
-            ttk.Spinbox(
-                range_frame,
-                from_=param.min_value,
-                to=param.max_value,
-                textvariable=high_var,
-                width=6,
-                style="Touch.TSpinbox",
-            ).pack(side="left")
-            range_frame.grid(row=row, column=1, sticky="w", pady=TOUCH_ROW_PADY)
+            high_stepper = IntStepper(
+                value=high,
+                min_value=param.min_value,
+                max_value=param.max_value,
+            )
+            range_box = BoxLayout(
+                orientation="horizontal",
+                size_hint_y=None,
+                height=CONTROL_HEIGHT,
+                spacing=dp(6),
+            )
+            to_label = Label(
+                text="to",
+                font_size=TOUCH_FONT,
+                size_hint_x=None,
+                width=dp(36),
+            )
+            range_box.add_widget(low_stepper)
+            range_box.add_widget(to_label)
+            range_box.add_widget(high_stepper)
+            self._add_block(title, range_box)
             self.param_widgets[key] = {
                 "type": "range",
-                "low_var": low_var,
-                "high_var": high_var,
+                "low": low_stepper,
+                "high": high_stepper,
             }
 
     def _apply_parameters(self) -> None:
@@ -420,15 +443,15 @@ class ProgramLauncher(tk.Tk):
         for key, widgets in self.param_widgets.items():
             param_type = widgets["type"]
             if param_type == "int":
-                value = widgets["var"].get()
+                value = widgets["stepper"].get_value()
             elif param_type == "bool":
-                value = widgets["var"].get()
+                value = bool(widgets["switch"].active)
             elif param_type == "enum":
-                value = widgets["var"].get()
+                value = widgets["spinner"].text
             elif param_type == "string":
-                value = widgets["var"].get()
+                value = widgets["field"].text
             elif param_type == "range":
-                value = (widgets["low_var"].get(), widgets["high_var"].get())
+                value = (widgets["low"].get_value(), widgets["high"].get_value())
             else:
                 continue
             self.program_instance.set_parameter(key, value)
@@ -438,7 +461,7 @@ class ProgramLauncher(tk.Tk):
         return stem or "program"
 
     def _setup_run_logging(self, program: Program) -> Path:
-        program_name = getattr(program, "NAME", None) or self.program_var.get()
+        program_name = getattr(program, "NAME", None) or self.program_spinner.text
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         log_file = LOGS_DIR / f"{timestamp}_{self._safe_log_stem(program_name)}.log"
@@ -454,7 +477,7 @@ class ProgramLauncher(tk.Tk):
             encoding="utf-8",
         )
         logger.info(f"Launcher: Logging to {log_file}")
-        logger.info(f"Launcher: Running program {program.NAME} with parameters:") 
+        logger.info(f"Launcher: Running program {program.NAME} with parameters:")
         for key, value in program.PARAMETERS.items():
             logger.info(f"Launcher: {key} = {value.get_value()}")
         return log_file
@@ -470,36 +493,38 @@ class ProgramLauncher(tk.Tk):
         log_file = self._setup_run_logging(program)
         self.running_program = program
         self._run_mode = mode
-        self.run_button.configure(state="disabled")
-        self.io_test_button.configure(state="disabled")
-        self.stop_button.configure(state="normal")
+        self.run_button.disabled = True
+        self.io_test_button.disabled = True
+        self.stop_button.disabled = False
         self._set_program_selection_locked(True)
-        self.status_var.set(f"{status_prefix} ({log_file.name})")
+        self.status_label.text = f"{status_prefix} ({log_file.name})"
 
         def target() -> None:
             try:
                 entry()
             except Exception as exc:
-                self.after(0, lambda e=exc: messagebox.showerror("Program Error", str(e)))
+                Clock.schedule_once(
+                    lambda _dt, e=exc: show_message("Program Error", str(e)), 0
+                )
             finally:
-                self.after(0, self._on_program_finished)
+                Clock.schedule_once(lambda _dt: self._on_program_finished(), 0)
 
         self.run_thread = threading.Thread(target=target, daemon=True)
         self.run_thread.start()
 
     def run_program(self) -> None:
         if self.program_instance is None:
-            messagebox.showwarning("Run", "Select a program first.")
+            show_message("Run", "Select a program first.")
             return
-        if self.run_thread is not None and self.run_thread.is_alive():
-            messagebox.showwarning("Run", "A program is already running.")
+        if self._program_is_running():
+            show_message("Run", "A program is already running.")
             return
 
         try:
             self._apply_parameters()
-        except (ValueError, tk.TclError) as exc:
-            messagebox.showerror("Invalid Parameters", str(exc))
-            self.status_var.set("Invalid parameters")
+        except ValueError as exc:
+            show_message("Invalid Parameters", str(exc))
+            self.status_label.text = "Invalid parameters"
             return
 
         program = self.program_instance
@@ -508,17 +533,17 @@ class ProgramLauncher(tk.Tk):
 
     def run_io_test(self) -> None:
         if self.program_instance is None:
-            messagebox.showwarning("IO Test", "Select a program first.")
+            show_message("IO Test", "Select a program first.")
             return
-        if self.run_thread is not None and self.run_thread.is_alive():
-            messagebox.showwarning("IO Test", "A program is already running.")
+        if self._program_is_running():
+            show_message("IO Test", "A program is already running.")
             return
 
         try:
             self._apply_parameters()
-        except (ValueError, tk.TclError) as exc:
-            messagebox.showerror("Invalid Parameters", str(exc))
-            self.status_var.set("Invalid parameters")
+        except ValueError as exc:
+            show_message("Invalid Parameters", str(exc))
+            self.status_label.text = "Invalid parameters"
             return
 
         program = self.program_instance
@@ -534,42 +559,69 @@ class ProgramLauncher(tk.Tk):
             return
         self.running_program.stop()
         logger.info("Launcher: Stop requested")
-        self.status_var.set("Stopping...")
+        self.status_label.text = "Stopping..."
 
-    def _on_window_close(self) -> None:
-        if self.run_thread is not None and self.run_thread.is_alive():
+    def shutdown(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        if self.io_panel is not None:
+            self.io_panel.detach()
+        thread = self.run_thread
+        if thread is not None and thread.is_alive():
             self.stop_program()
-            self.run_thread.join(timeout=30.0)
-            self.update()
-            if self.run_thread is not None and self.run_thread.is_alive():
+            thread.join(timeout=30.0)
+            if thread.is_alive():
                 logger.warning(
                     "Launcher: Timed out waiting for program to stop on window close"
                 )
         if self.running_program is not None or self._log_sink_id is not None:
             self._on_program_finished()
-        self.destroy()
 
     def _on_program_finished(self) -> None:
+        if (
+            self.running_program is None
+            and self._log_sink_id is None
+            and self.run_thread is None
+            and self._run_mode is None
+        ):
+            return
         logger.info("Launcher: Program finished")
         self._teardown_run_logging()
         was_io_test = self._run_mode == "io_test"
         self.running_program = None
         self.run_thread = None
         self._run_mode = None
-        self.run_button.configure(state="normal")
-        self.io_test_button.configure(state="normal")
-        self.stop_button.configure(state="disabled")
+        self.run_button.disabled = False
+        self.io_test_button.disabled = False
+        self.stop_button.disabled = True
         self._set_program_selection_locked(False)
         if was_io_test:
             self._show_params_view()
-        self.status_var.set("Finished")
+        self.status_label.text = "Finished"
+
+
+class ProgramLauncherApp(App):
+    title = "FYBot Program Launcher"
+
+    def build(self):
+        self.launcher = ProgramLauncher()
+        return self.launcher
+
+    def on_start(self):
+        Window.maximize()
+
+    def on_stop(self):
+        self.launcher.shutdown()
+
+    def open_settings(self, *largs):
+        return False
 
 
 def main() -> None:
     PROGRAMS_DIR.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    app = ProgramLauncher()
-    app.mainloop()
+    ProgramLauncherApp().run()
 
 
 if __name__ == "__main__":
