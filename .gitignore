@@ -1,4 +1,9 @@
-local_config.yaml
+# Config files in the repo root
+/*.yml
+/*.yaml
+
+# Media
+media/
 
 # Python
 __pycache__/
