@@ -37,7 +37,9 @@ from kivy.core.window import Window
 Clock.max_iteration = 250
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.label import Label
+from kivy.uix.popup import Popup
 from kivy.uix.switch import Switch
 from kivy.uix.textinput import TextInput
 
@@ -58,6 +60,7 @@ from lib.ui.gui_widgets import (
     show_message,
     wrapping_label,
 )
+from cli_launcher import apply_parameters, load_config
 from lib.ui.io_test_panel import IOTestPanel
 from program_elements.program import (
     BooleanParameter,
@@ -119,6 +122,7 @@ class ProgramLauncher(BoxLayout):
         self._loaded_name: str | None = None
         self._suppress_program_event = False
         self._shutting_down = False
+        self._config_dir = ROOT
         self.io_panel: IOTestPanel | None = None
 
         self._build_selector()
@@ -171,6 +175,18 @@ class ProgramLauncher(BoxLayout):
         )
         frame.add_widget(self.reload_button)
         self.add_widget(frame)
+
+        load_bar = BoxLayout(
+            size_hint_y=None,
+            height=dp(64),
+            padding=(dp(10), dp(4), dp(10), dp(4)),
+        )
+        self.load_config_button = TouchButton(
+            text="Load config",
+            on_release=lambda *_args: self.open_config_chooser(),
+        )
+        load_bar.add_widget(self.load_config_button)
+        self.add_widget(load_bar)
 
     def _build_parameters_area(self) -> None:
         self.content = BoxLayout(
@@ -264,6 +280,7 @@ class ProgramLauncher(BoxLayout):
     def _set_program_selection_locked(self, locked: bool) -> None:
         self.program_spinner.disabled = locked
         self.reload_button.disabled = locked
+        self.load_config_button.disabled = locked
 
     def reload_programs(self) -> None:
         if self._program_is_running():
@@ -332,6 +349,143 @@ class ProgramLauncher(BoxLayout):
                 self._add_parameter_row(key, param)
 
         self.status_label.text = f"Loaded {name}"
+
+    def open_config_chooser(self) -> None:
+        if self._program_is_running():
+            show_message(
+                "Program Running", "Stop the program before loading a config."
+            )
+            return
+
+        start = self._config_dir if self._config_dir.is_dir() else ROOT
+        chooser = FileChooserListView(
+            path=str(start),
+            filters=["*.yml", "*.yaml"],
+        )
+        path_field = TextInput(
+            text="",
+            font_size=TOUCH_FONT,
+            multiline=False,
+            size_hint_y=None,
+            height=CONTROL_HEIGHT,
+            hint_text="Config file",
+            padding=[dp(8), dp(12), dp(8), dp(12)],
+            write_tab=False,
+        )
+
+        def use_selection(_chooser, selection) -> None:
+            if selection:
+                path_field.text = selection[0]
+
+        chooser.bind(selection=use_selection)
+
+        popup = Popup(
+            title="Load config",
+            title_size=TOUCH_FONT,
+            size_hint=(0.92, 0.92),
+            auto_dismiss=False,
+        )
+
+        def close(*_args) -> None:
+            self._config_dir = Path(chooser.path)
+            popup.dismiss()
+
+        def load_selected(*_args) -> None:
+            chosen = path_field.text.strip()
+            if not chosen and chooser.selection:
+                chosen = chooser.selection[0]
+            close()
+            if not chosen:
+                show_message("Load Config", "Choose a config file.")
+                return
+            self.load_config_file(Path(chosen).expanduser())
+
+        def submit(_chooser, selection, _touch) -> None:
+            if selection:
+                path_field.text = selection[0]
+            load_selected()
+
+        chooser.bind(on_submit=submit)
+
+        buttons = BoxLayout(
+            size_hint_y=None,
+            height=CONTROL_HEIGHT,
+            spacing=dp(8),
+        )
+        buttons.add_widget(TouchButton(text="Cancel", on_release=close))
+        buttons.add_widget(TouchButton(text="Load", on_release=load_selected))
+
+        body = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
+        body.add_widget(path_field)
+        body.add_widget(chooser)
+        body.add_widget(buttons)
+        popup.content = body
+        popup.open()
+
+    def load_config_file(self, path: Path) -> None:
+        if self._program_is_running():
+            show_message(
+                "Program Running", "Stop the program before loading a config."
+            )
+            return
+        if not path.is_file():
+            show_message("Load Config", f"File not found:\n{path}")
+            return
+
+        try:
+            program_name, parameters = load_config(path)
+        except ValueError as exc:
+            show_message("Load Config", str(exc))
+            return
+        if program_name not in self.program_classes:
+            show_message("Load Config", f"Unknown program: {program_name}")
+            return
+
+        switched = self._loaded_name != program_name
+        if switched:
+            self._set_spinner_text(program_name)
+            self.load_program()
+        if self.program_instance is None or self._loaded_name != program_name:
+            return
+
+        previous = {
+            key: param.get_value()
+            for key, param in self.program_instance.PARAMETERS.items()
+        }
+        try:
+            apply_parameters(self.program_instance, parameters)
+        except ValueError as exc:
+            for key, value in previous.items():
+                self.program_instance.set_parameter(key, value)
+            if switched:
+                self._sync_widgets_from_program()
+            show_message("Load Config", str(exc))
+            self.status_label.text = "Config not loaded"
+            return
+
+        self._config_dir = path.parent
+        self._sync_widgets_from_program()
+        self._show_params_view()
+        self.status_label.text = f"Loaded config {path.name}"
+
+    def _sync_widgets_from_program(self) -> None:
+        if self.program_instance is None:
+            return
+        for key, widgets in self.param_widgets.items():
+            value = self.program_instance.get_parameter(key)
+            kind = widgets["type"]
+            if kind == "int":
+                widgets["stepper"].set_value(int(value))
+            elif kind == "bool":
+                widgets["switch"].active = bool(value)
+            elif kind == "enum":
+                widgets["spinner"].text = str(value)
+            elif kind == "string":
+                widgets["field"].text = str(value)
+            elif kind == "range":
+                low, high = value
+                widgets["low"].set_value(int(low))
+                widgets["high"].set_value(int(high))
 
     def _add_block(self, title: str, control) -> None:
         block = BoxLayout(

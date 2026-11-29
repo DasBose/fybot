@@ -147,6 +147,70 @@ def test_loads_and_applies_every_parameter_type(programs_dir):
         launcher.shutdown()
 
 
+def test_open_config_chooser(programs_dir):
+    launcher = ProgramLauncher()
+    try:
+        launcher.open_config_chooser()
+        assert "Load config" in _popup_titles()
+    finally:
+        launcher.shutdown()
+
+
+def test_load_config_file_fills_the_form(programs_dir, tmp_path):
+    config = tmp_path / "demo.yml"
+    config.write_text(
+        "program: Demo\ncount: 7\nenabled: false\nmode: Fast\nlabel: loaded\nspan:\n- 2\n- 9\n",
+        encoding="utf-8",
+    )
+    launcher = ProgramLauncher()
+    try:
+        launcher.param_widgets["count"]["stepper"].field.text = "4"
+        launcher.load_config_file(config)
+        widgets = launcher.param_widgets
+        assert launcher.program_spinner.text == "Demo"
+        assert widgets["count"]["stepper"].get_value() == 7
+        assert widgets["enabled"]["switch"].active is False
+        assert widgets["mode"]["spinner"].text == "Fast"
+        assert widgets["label"]["field"].text == "loaded"
+        assert (
+            widgets["span"]["low"].get_value(),
+            widgets["span"]["high"].get_value(),
+        ) == (2, 9)
+        assert launcher.status_label.text == "Loaded config demo.yml"
+        launcher._apply_parameters()
+        assert launcher.program_instance.get_parameter("count") == 7
+    finally:
+        launcher.shutdown()
+
+
+def test_load_config_file_keeps_the_form_when_invalid(programs_dir, tmp_path):
+    config = tmp_path / "bad.yml"
+    config.write_text("program: Demo\ncount: 99\n", encoding="utf-8")
+    launcher = ProgramLauncher()
+    try:
+        launcher.param_widgets["count"]["stepper"].field.text = "4"
+        launcher.load_config_file(config)
+        assert launcher.param_widgets["count"]["stepper"].get_value() == 4
+        assert launcher.status_label.text == "Config not loaded"
+        assert "Load Config" in _popup_titles()
+    finally:
+        launcher.shutdown()
+
+
+def test_load_config_is_locked_while_running(programs_dir, tmp_path):
+    config = tmp_path / "demo.yml"
+    config.write_text("program: Demo\ncount: 7\n", encoding="utf-8")
+    launcher = ProgramLauncher()
+    try:
+        launcher.run_program()
+        assert launcher.load_config_button.disabled
+        launcher.load_config_file(config)
+        assert "Program Running" in _popup_titles()
+        assert launcher.param_widgets["count"]["stepper"].get_value() == 2
+    finally:
+        launcher.shutdown()
+
+
 def test_invalid_parameter_does_not_start(programs_dir):
     launcher = ProgramLauncher()
     try:

@@ -54,7 +54,8 @@ def discover_programs(programs_dir: Path) -> dict[str, type[Program]]:
     return discovered
 
 
-def apply_config(program: Program, path: Path) -> None:
+def load_config(path: Path) -> tuple[str, dict]:
+    """Return the program name and parameter values stored in a YAML config."""
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError as exc:
@@ -62,12 +63,18 @@ def apply_config(program: Program, path: Path) -> None:
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid YAML: {exc}") from exc
 
-    if not data:
-        return
     if not isinstance(data, dict):
         raise ValueError("Config must be a YAML mapping")
 
-    for key, value in data.items():
+    program_name = data.get("program")
+    if not isinstance(program_name, str) or not program_name:
+        raise ValueError("Config must include a program name")
+
+    return program_name, {key: value for key, value in data.items() if key != "program"}
+
+
+def apply_parameters(program: Program, parameters: dict) -> None:
+    for key, value in parameters.items():
         if key not in program.PARAMETERS:
             raise ValueError(f"Unknown parameter: {key}")
         if isinstance(value, list):
@@ -78,21 +85,15 @@ def apply_config(program: Program, path: Path) -> None:
             raise ValueError(f"Invalid value for parameter {key}: {exc}") from exc
 
 
-def generate_config(program_class: type[Program], path: Path) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise ValueError(f"Could not create directory {path.parent}: {exc}") from exc
-
-    data = {}
+def generate_config(program_name: str, program_class: type[Program]) -> str:
+    """YAML text of program_name plus the program's default parameter values."""
+    data: dict = {"program": program_name}
     for key, param in program_class.PARAMETERS.items():
-        data[key] = param.get_value()
-        if isinstance(data[key], tuple):
-            data[key] = list(data[key])
-    try:
-        path.write_text(yaml.dump(data, indent=4, sort_keys=False), encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"Could not write {path}: {exc}") from exc
+        value = param.get_value()
+        if isinstance(value, tuple):
+            value = list(value)
+        data[key] = value
+    return yaml.dump(data, indent=4, sort_keys=False)
 
 
 def main() -> None:
@@ -104,41 +105,48 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Run fybot programs (Program subclasses from programs/)."
     )
-    parser.add_argument(
-        "--program",
-        required=True,
-        choices=sorted(programs),
-        metavar="NAME",
-        help=f"program to run ({', '.join(sorted(programs))})",
-    )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--config",
         type=Path,
         metavar="FILE",
-        help="YAML file with parameter values for the selected program",
+        help="YAML config naming the program and its parameter values",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--generate-config",
-        type=Path,
-        metavar="FILE",
-        help="Generate a default config file for the selected program",
+        choices=sorted(programs),
+        metavar="NAME",
+        help=(
+            "write a default YAML config for NAME to stdout, including the program name "
+            f"({', '.join(sorted(programs))})"
+        ),
     )
     args = parser.parse_args()
 
-    program_class = programs[args.program]
-
     if args.generate_config:
-        generate_config(program_class, args.generate_config)
+        print(
+            generate_config(args.generate_config, programs[args.generate_config]),
+            end="",
+        )
         sys.exit(0)
 
-    program = program_class()
+    try:
+        program_name, parameters = load_config(args.config)
+    except ValueError as exc:
+        print(f"Config error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
-    if args.config:
-        try:
-            apply_config(program, args.config)
-        except ValueError as exc:
-            print(f"Config error: {exc}", file=sys.stderr)
-            sys.exit(1)
+    program_class = programs.get(program_name)
+    if program_class is None:
+        print(f"Config error: Unknown program: {program_name}", file=sys.stderr)
+        sys.exit(1)
+
+    program = program_class()
+    try:
+        apply_parameters(program, parameters)
+    except ValueError as exc:
+        print(f"Config error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     try:
         program.start()
