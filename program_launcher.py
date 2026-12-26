@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.util
-import inspect
 import os
 import sys
 import threading
@@ -63,7 +61,8 @@ from lib.ui.gui_widgets import (
     show_message,
     wrapping_label,
 )
-from cli_launcher import apply_parameters, load_config
+from cli_launcher import apply_parameters, load_config, discover_programs
+from lib.runner_client import hardware_lock, request
 from lib.ui.io_test_panel import IOTestPanel
 from program_elements.program import (
     BooleanParameter,
@@ -75,42 +74,8 @@ from program_elements.program import (
 )
 
 
-def discover_programs(programs_dir: Path) -> dict[str, type[Program]]:
-    """Load Program subclasses from Python files in programs_dir."""
-    from program_elements.program import Program as ProgramBase
-
-    discovered: dict[str, type[Program]] = {}
-    if not programs_dir.is_dir():
-        return discovered
-
-    for path in sorted(programs_dir.glob("*.py")):
-        if path.name.startswith("_"):
-            continue
-        module_name = f"programs.{path.stem}"
-        spec = importlib.util.spec_from_file_location(module_name, path)
-        if spec is None or spec.loader is None:
-            continue
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = module
-        try:
-            spec.loader.exec_module(module)
-        except Exception as exc:
-            print(f"Skipping {path.name}: {exc}", file=sys.stderr)
-            continue
-
-        for _, obj in inspect.getmembers(module, inspect.isclass):
-            if (
-                issubclass(obj, ProgramBase)
-                and obj is not ProgramBase
-                and obj.__module__ == module_name
-            ):
-                discovered[obj.__name__] = obj
-
-    return discovered
-
-
 class ProgramLauncher(BoxLayout):
-    """Kivy UI to select a :class:`Program`, edit its PARAMETERS, and run it in a background thread."""
+    """Kivy UI to select a :class:`Program`, edit its PARAMETERS, and submit it to fybot.service."""
 
     def __init__(self, **kwargs) -> None:
         kwargs.setdefault("orientation", "vertical")
@@ -119,6 +84,7 @@ class ProgramLauncher(BoxLayout):
         self.program_instance: Program | None = None
         self.running_program: Program | None = None
         self.param_widgets: dict[str, dict[str, Any]] = {}
+        self.remote_id = None
         self.run_thread: threading.Thread | None = None
         self._run_mode: str | None = None  # "run" | "io_test"
         self._log_sink_id: int | None = None
@@ -144,6 +110,8 @@ class ProgramLauncher(BoxLayout):
             self.status_label.text = f"No programs found in {PROGRAMS_DIR}"
 
         self.program_spinner.bind(text=self._on_program_text)
+        self._poll_service()
+        self.poll_timer = Clock.schedule_interval(self._poll_service, 1)
 
     def _build_selector(self) -> None:
         frame = BoxLayout(
@@ -278,7 +246,7 @@ class ProgramLauncher(BoxLayout):
             self.io_panel.attach(program)
 
     def _program_is_running(self) -> bool:
-        return self.run_thread is not None and self.run_thread.is_alive()
+        return self.remote_id is not None or self.run_thread is not None
 
     def _set_program_selection_locked(self, locked: bool) -> None:
         self.program_spinner.disabled = locked
@@ -686,7 +654,56 @@ class ProgramLauncher(BoxLayout):
 
         program = self.program_instance
         self._show_params_view()
-        self._begin_program_thread(program, "run", program.start, "Running...")
+        try:
+            info = request(
+                "start",
+                program=type(program).__name__,
+                parameters={k: p.get_value() for k, p in program.PARAMETERS.items()},
+            )
+            self.remote_id = info["id"]
+            self._display_status(info)
+        except (OSError, ValueError) as exc:
+            show_message("Run", str(exc))
+
+    def _poll_service(self, *_args):
+        if self.run_thread is not None:
+            return
+        try:
+            self._display_status(request("status"))
+        except (OSError, ValueError):
+            self.status_label.text = "Service unavailable. Run status unknown."
+
+    def _display_status(self, info):
+        active = info["state"] in ("running", "stopping")
+        if active:
+            if self.remote_id != info["id"]:
+                self.remote_id = None
+                name = info["program"]
+                if name in self.program_classes:
+                    self._set_spinner_text(name)
+                    self.load_program()
+                    if self.program_instance:
+                        try:
+                            apply_parameters(self.program_instance, info["parameters"])
+                            self._sync_widgets_from_program()
+                        except (ValueError, TypeError, IndexError) as exc:
+                            show_message("Cannot display running parameters", str(exc))
+                else:
+                    self.clear_parameters()
+                self.remote_id = info["id"]
+            self.status_label.text = f"{info['program']} {info['state']} ({info['elapsed']}s)"
+        elif self.remote_id:
+            if info["id"] != self.remote_id:
+                self.status_label.text = "Run changed or service restarted"
+            else:
+                self.status_label.text = info.get("failure") or "Finished"
+            self.remote_id = None
+        elif self.status_label.text.startswith("Service unavailable"):
+            self.status_label.text = "Ready"
+        self._set_program_selection_locked(active)
+        self.param_box.disabled = active
+        self.run_button.disabled = self.io_test_button.disabled = active
+        self.stop_button.disabled = not active
 
     def run_io_test(self) -> None:
         if self.program_instance is None:
@@ -704,12 +721,29 @@ class ProgramLauncher(BoxLayout):
             return
 
         program = self.program_instance
+        try:
+            lock = hardware_lock()
+        except (ValueError, OSError) as exc:
+            show_message("IO Test", str(exc))
+            return
+
+        program.clear_io()
+        program.main_stop_event.clear()
+
+        def test():
+            with lock:
+                program.io_test()
+
         self._show_io_test_view(program)
-        self._begin_program_thread(
-            program, "io_test", program.start_io_test, "IO Test..."
-        )
+        self._begin_program_thread(program, "io_test", test, "IO Test...")
 
     def stop_program(self) -> None:
+        if self.remote_id:
+            try:
+                self._display_status(request("stop", id=self.remote_id))
+            except (ValueError, OSError) as exc:
+                show_message("Stop", str(exc))
+            return
         if self.running_program is None:
             return
         if self.run_thread is None or not self.run_thread.is_alive():
@@ -722,6 +756,7 @@ class ProgramLauncher(BoxLayout):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.poll_timer.cancel()
         if self.io_panel is not None:
             self.io_panel.detach()
         thread = self.run_thread

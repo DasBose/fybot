@@ -1,0 +1,18 @@
+[Unit]
+Description=FYBot headless program runner
+After=network.target
+
+[Service]
+User=@USER@
+WorkingDirectory=@ROOT@
+ExecStart="@ROOT@/.venv/bin/python" -u "@ROOT@/fybot_service.py"
+RuntimeDirectory=fybot
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

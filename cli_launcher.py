@@ -7,6 +7,8 @@ import argparse
 import importlib.util
 import inspect
 import sys
+import time
+
 from pathlib import Path
 
 import yaml
@@ -17,6 +19,7 @@ PROGRAMS_DIR = ROOT / "programs"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from lib.runner_client import request
 from program_elements.program import Program  # noqa: E402
 
 
@@ -97,11 +100,6 @@ def generate_config(program_name: str, program_class: type[Program]) -> str:
 
 
 def main() -> None:
-    programs = discover_programs(PROGRAMS_DIR)
-    if not programs:
-        print(f"No programs found in {PROGRAMS_DIR}", file=sys.stderr)
-        sys.exit(1)
-
     parser = argparse.ArgumentParser(
         description="Run fybot programs (Program subclasses from programs/)."
     )
@@ -114,46 +112,57 @@ def main() -> None:
     )
     mode.add_argument(
         "--generate-config",
-        choices=sorted(programs),
-        metavar="NAME",
-        help=(
-            "write a default YAML config for NAME to stdout, including the program name "
-            f"({', '.join(sorted(programs))})"
-        ),
+        metavar="NAME", help="write default YAML for NAME",
     )
+    mode.add_argument("--status", action="store_true", help="show current or last run")
+    mode.add_argument("--attach", action="store_true", help="follow the active run log")
+    mode.add_argument("--stop", action="store_true", help="ask the active program to stop")
+    parser.add_argument("--detach", action="store_true", help="return after starting")
     args = parser.parse_args()
-
-    if args.generate_config:
-        print(
-            generate_config(args.generate_config, programs[args.generate_config]),
-            end="",
-        )
-        sys.exit(0)
-
+    if args.detach and not args.config:
+        parser.error("--detach requires --config")
     try:
-        program_name, parameters = load_config(args.config)
-    except ValueError as exc:
-        print(f"Config error: {exc}", file=sys.stderr)
+        if args.generate_config:
+            cls = discover_programs(PROGRAMS_DIR).get(args.generate_config)
+            if cls is None:
+                raise ValueError(f"Unknown program: {args.generate_config}")
+            print(generate_config(args.generate_config, cls), end="")
+            sys.exit(0)
+        if args.config:
+            name, params = load_config(args.config)
+            info = request("start", program=name, parameters=params)
+        else:
+            info = request("stop" if args.stop else "status")
+        print(info.get("program", ""), info["state"], info.get("log", ""), flush=True)
+        if args.status or args.stop or args.detach:
+            if info.get("failure"):
+                raise ValueError(info["failure"])
+            return
+        if args.attach and info["state"] not in ("running", "stopping"):
+            raise ValueError("No active run")
+        follow(info)
+    except (OSError, ValueError, TypeError) as exc:
+        print(exc, file=sys.stderr)
         sys.exit(1)
 
-    program_class = programs.get(program_name)
-    if program_class is None:
-        print(f"Config error: Unknown program: {program_name}", file=sys.stderr)
-        sys.exit(1)
 
-    program = program_class()
+def follow(info):
+    run_id = info["id"]
     try:
-        apply_parameters(program, parameters)
-    except ValueError as exc:
-        print(f"Config error: {exc}", file=sys.stderr)
-        sys.exit(1)
-
-    try:
-        program.start()
+        with open(info["log"], encoding="utf-8") as log:
+            while True:
+                print(log.read(), end="", flush=True)
+                if info["id"] != run_id:
+                    raise ValueError("Run changed while following log")
+                if info["state"] == "finished":
+                    return
+                if info["state"] == "failed":
+                    raise ValueError(info["failure"])
+                time.sleep(0.5)
+                info = request("status")
     except KeyboardInterrupt:
-        print("Keyboard interrupt, stopping...", file=sys.stderr)
-        program.stop()
-        print("Stopped.", file=sys.stderr)
+        request("stop", id=run_id)
+        print("Stop requested", file=sys.stderr)
         sys.exit(130)
 
 

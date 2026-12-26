@@ -33,7 +33,7 @@ DEMO_SOURCE = textwrap.dedent(
 
 
 @pytest.fixture
-def programs_dir(tmp_path, monkeypatch):
+def programs_dir(tmp_path, monkeypatch, service):
     programs = tmp_path / "programs"
     programs.mkdir()
     (programs / "demo.py").write_text(DEMO_SOURCE, encoding="utf-8")

@@ -87,7 +87,7 @@ DEMO_SOURCE = textwrap.dedent(
 
 
 @pytest.fixture(autouse=True)
-def _dismiss_popups():
+def _dismiss_popups(service):
     yield
     for child in list(Window.children):
         if isinstance(child, Popup):
@@ -95,7 +95,7 @@ def _dismiss_popups():
 
 
 @pytest.fixture
-def programs_dir(tmp_path, monkeypatch):
+def programs_dir(tmp_path, monkeypatch, service):
     programs = tmp_path / "programs"
     programs.mkdir()
     (programs / "demo.py").write_text(DEMO_SOURCE, encoding="utf-8")
@@ -236,28 +236,28 @@ def test_invalid_parameter_does_not_start(programs_dir):
         launcher.shutdown()
 
 
-def test_run_locks_selection_until_stop(programs_dir):
+def test_run_survives_window_close_and_can_be_stopped(programs_dir, service):
     launcher = ProgramLauncher()
+    launcher.param_widgets["count"]["stepper"].set_value(4)
+    launcher.run_program()
+    assert launcher.run_button.disabled
+    assert launcher.program_spinner.disabled
+    launcher.reload_programs()
+    assert "Program Running" in _popup_titles()
+    launcher.shutdown()
+    assert service.active()
+    reopened = ProgramLauncher()
     try:
-        launcher.run_program()
-        assert launcher.run_thread is not None
-        assert launcher.run_button.disabled
-        assert launcher.stop_button.disabled is False
-        assert launcher.program_spinner.disabled
-        deadline = time.time() + 2
-        while time.time() < deadline:
-            ran_with = getattr(launcher.program_instance, "ran_with", None)
-            if ran_with is not None:
-                break
-            time.sleep(0.02)
-        assert launcher.program_instance.ran_with["count"] == 2
-        launcher.reload_programs()
-        assert "Program Running" in _popup_titles()
-        assert launcher._program_is_running()
+        assert reopened.remote_id == launcher.remote_id
+        assert reopened.param_widgets["count"]["stepper"].get_value() == 4
+        assert not reopened.stop_button.disabled
+        reopened.stop_program()
+        service.thread.join(2)
+        reopened._poll_service()
+        assert not reopened._program_is_running()
+        assert reopened.status_label.text == "Finished"
     finally:
-        launcher.shutdown()
-        assert launcher.run_thread is None
-        assert launcher.status_label.text == "Finished"
+        reopened.shutdown()
 
 
 def test_io_test_controls_drive_program_outputs(programs_dir):
