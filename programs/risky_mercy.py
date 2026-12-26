@@ -92,7 +92,7 @@ class RiskyMercy(Program):
 
         with (
             PumpHR8825("A") as lube_pump,
-            PumpHR8825("B") as hot_sauce_pump,
+            PumpHR8825("B", direction="backward") as hot_sauce_pump,
             TensET312() as tens_unit,
         ):
             aux1 = aux2 = button1 = button2 = None
@@ -152,7 +152,7 @@ class RiskyMercy(Program):
         progressive_tens_offset = 0
         with (
             PumpHR8825("A") as lube_pump,
-            PumpHR8825("B") as hot_sauce_pump,
+            PumpHR8825("B", direction="backward") as hot_sauce_pump,
             TensET312() as tens_unit,
             BooleanHandler("lube_pump", lube_pump.run, lube_pump.stop) as lube_pump_handler,
             BooleanHandler("hot_sauce_pump", hot_sauce_pump.run, hot_sauce_pump.stop) as hot_sauce_pump_handler,

@@ -24,7 +24,7 @@ PUMP_CONFIG = {
 class PumpHR8825:
     """Stepper pump on channels A or B using :class:`HR8825` hardware."""
 
-    def __init__(self, pump_id: str):
+    def __init__(self, pump_id: str, direction: str = "forward"):
         self.pump_id = pump_id
         self.pump_config = PUMP_CONFIG[pump_id]
         dir_pin = self.pump_config["dir_pin"]
@@ -38,15 +38,16 @@ class PumpHR8825:
         self._run_args: tuple[str, float, int] = ("forward", 0.005, 50)
         self._run_thread: threading.Thread | None = None
         self._starter_thread: threading.Thread | None = None
+        self._direction: str = direction
 
         self.hr8825.SetMicroStep("hardware", "fullstep")
 
     def dispense(self, cycles: int) -> None:
         steps = cycles * 200 # 200 steps per cycle for fullstep mode (1.8 degree motor)
-        self.hr8825.TurnStep(Dir="forward", steps=steps, stepdelay=0.005)
+        self.hr8825.TurnStep(Dir=self._direction, steps=steps, stepdelay=0.005)
 
     def run(self) -> None:
-        self.stepper_run(direction="forward", stepdelay=0.005, steps_per_chunk=50)
+        self.stepper_run(direction=self._direction, stepdelay=0.005, steps_per_chunk=50)
 
     def stepper_run(self, direction: str = "forward", stepdelay: float = 0.005, steps_per_chunk: int = 50) -> None:
         """Request continuous stepping. Returns immediately without joining prior threads."""
