@@ -23,6 +23,7 @@ Config.set("graphics", "minimum_height", "480")
 Config.set("graphics", "resizable", "1")
 Config.set("input", "mouse", "mouse,multitouch_on_demand")
 Config.set("kivy", "exit_on_escape", "1")
+Config.set("kivy", "keyboard_mode", "systemanddock")
 Config.set("kivy", "log_level", "warning")
 
 from loguru import logger
@@ -35,6 +36,8 @@ from kivy.core.window import Window
 
 # Nested parameter rows schedule many layout passes. Let the first frame finish them.
 Clock.max_iteration = 250
+# Keep the focused field above the docked touch keyboard.
+Window.softinput_mode = "below_target"
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.filechooser import FileChooserListView

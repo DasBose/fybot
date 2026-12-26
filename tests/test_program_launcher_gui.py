@@ -23,6 +23,7 @@ import program_launcher
 from lib.ui.gui_widgets import IntStepper
 from kivy.core.window import Window
 from kivy.uix.popup import Popup
+from kivy.uix.vkeyboard import VKeyboard
 from program_launcher import ProgramLauncher
 
 DEMO_SOURCE = textwrap.dedent(
@@ -144,6 +145,18 @@ def test_loads_and_applies_every_parameter_type(programs_dir):
         assert program.get_parameter("label") == "world"
         assert program.get_parameter("span") == (2, 6)
     finally:
+        launcher.shutdown()
+
+
+def test_string_field_opens_the_touch_keyboard(programs_dir):
+    launcher = ProgramLauncher()
+    field = launcher.param_widgets["label"]["field"]
+    try:
+        field.focus = True
+        assert any(isinstance(child, VKeyboard) for child in Window.children)
+    finally:
+        field.focus = False
+        Window.release_all_keyboards()
         launcher.shutdown()
 
 
