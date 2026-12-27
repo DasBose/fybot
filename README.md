@@ -57,3 +57,28 @@ In the programs/ directory, add a new class that inherits from program_elements.
 ## To add support for additional devices
 Any pump or tens unit that you can code to implement pump_protocol or tens_protocol should be easy to swap into any existing program. Many stepper drivers come with manufacturer provided code, and some tens units (like other ErosTek devices) have existing third-party drivers.
 For other types of devices, try to create a reasonable protocol for the device type and code your scenarios against that, so that others can reuse them.
+
+## Kodi media output
+
+Enable HTTP control in Kodi under Settings → Services → Control. Supply the
+server URL and credentials from your local configuration. Files and URLs must
+be accessible to Kodi. The Pi sends commands only.
+
+```python
+from outputs.media.media_kodi import MediaKodi
+from outputs.media_protocol import Media
+
+player: Media = MediaKodi("http://kodi.local:8080", username=user, password=password)
+player.play_file("smb://nas/video/intro.mp4")  # play once
+player.play_playlist(["smb://nas/music/a.flac", "smb://nas/music/b.flac"], loop=True)
+player.play_playlist("special://musicplaylists/mix.m3u")
+player.stop()
+```
+
+These are independent commands. Each play call returns after Kodi accepts the
+commands, stops current audio/video, and replaces the selected audio or video
+queue. Use one media type per playlist. For extensionless URLs or ambiguous
+formats, pass `media_type="audio"` or `media_type="video"`. Saved playlists
+must be browsable by Kodi as directories. Looping repeats the whole selection.
+Using `with MediaKodi(...) as player:` stops playback on exit, so keep the
+context open for the intended playback duration.

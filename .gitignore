@@ -3,7 +3,7 @@
 /*.yaml
 
 # Media
-media/
+/media/
 
 # Python
 __pycache__/
